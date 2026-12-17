@@ -13,12 +13,16 @@ def clean(s):
     s = re.sub(r"ি([ক-হ]্[ক-হ])", r"\1ি", s)
     s = re.sub(r"ি([ক-হড়ঢ়য়])", r"\1ি", s)
     s = re.sub(r"([ক-হ])র্(?![ক-হ])", r"র্\1", s)
+    s = re.sub(r"জ\S{0,3}\s*তারিখ", "জন্ম তারিখ", s)
+    s = re.sub(r"গফরগ\S{0,3}ও", "গফরগাঁও", s)
     words = {
-        "পিশা": "পেশা", "বিগম": "বেগম", "শিখ": "শেখ",
-        "তিরখ": "তারিখ", "নিবাচনী": "নির্বাচনী",
-        "সদিয়া": "সাদিয়া", "মিহলা": "মহিলা",
-        "পুুরুষ": "পুরুষ", "জিলা": "জেলা",
-        "উপজিলা": "উপজেলা", "ইউনয়ন": "ইউনিয়ন",
+        "পিশা": "পেশা", "োপশা": "পেশা", "বিগম": "বেগম",
+        "োবগম": "বেগম", "শিখ": "শেখ", "তিরখ": "তারিখ",
+        "নিবাচনী": "নির্বাচনী", "সদিয়া": "সাদিয়া",
+        "মিহলা": "মহিলা", "জিলা": "জেলা", "উপজিলা": "উপজেলা",
+        "ডিঙন": "উদ্দিন", "ফিরাজা": "ফিরোজা", "ফোতমা": "ফাতেমা",
+        "মোর্টফা": "মোস্তফা", "গৃিহণী": "গৃহিণী", "গুিহণী": "গৃহিণী",
+        "গুহিনী": "গৃহিণী",
     }
     for a, b in words.items():
         s = s.replace(a, b)
@@ -56,7 +60,7 @@ async def search(update: Update, context: ContextTypes.DEFAULT_TYPE):
     name = skeleton(update.message.text.strip())
     results = []
     for i, line in enumerate(voter_lines):
-        if name and name in skeleton(line):
+        if "নাম" in line and name and name in skeleton(line):
             results.append("\n".join(voter_lines[i:i+6]))
             if len(results) >= 5:
                 break
