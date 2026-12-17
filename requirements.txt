@@ -1,0 +1,2 @@
+python-telegram-bot[webhooks]==21.6
+PyMuPDF==1.24.14
