@@ -11,13 +11,11 @@ seen_files = set()
 def clean(s):
     s = s.replace("×", "ক্ত").replace("Ï", "\u09cb")
     s = re.sub(r"\u09cb([ক-হড়ঢ়য়])া", r"\1ো", s)
-    s = re.sub(r"(^|[\s:])[ো◌়ঁ]{1,3}([ক-হড়ঢ়য়])", r"\1\2ে", s)
     s = re.sub(r"ি([ক-হ]্[ক-হ])", r"\1ি", s)
     s = re.sub(r"ি([ক-হড়ঢ়য়])", r"\1ি", s)
     s = re.sub(r"([ক-হ])র্(?![ক-হ])", r"র্\1", s)
     s = re.sub(r"জ\S{0,3}\s*তারিখ", "জন্ম তারিখ", s)
     s = re.sub(r"গফরগ\S{0,3}ও", "গফরগাঁও", s)
-    s = re.sub(r"আ\S{0,2}্লল", "আব্দুল", s)
     words = {
         "পিশা": "পেশা", "বিগম": "বেগম", "শিখ": "শেখ",
         "তিরখ": "তারিখ", "নিবাচনী": "নির্বাচনী", "সদিয়া": "সাদিয়া",
@@ -48,6 +46,16 @@ async def clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
     voter_lines.clear()
     seen_files.clear()
     await update.message.reply_text("সব পুরান লিস্ট মুছে ফেলছি। এখন PDF গুলা একবার করে পাঠাও।")
+
+async def debug(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    for line in voter_lines:
+        if "রজিয়া" in line or "পশা" in line:
+            codes = " ".join(hex(ord(c)) for c in line)
+            await update.message.reply_text(line + "\n" + codes)
+            return
+    await update.message.reply_text("লাইন পাইনি, আগে PDF পাঠাও।")
 
 async def handle_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
@@ -96,6 +104,7 @@ async def search(update: Update, context: ContextTypes.DEFAULT_TYPE):
 app = Application.builder().token(TOKEN).build()
 app.add_handler(CommandHandler("start", start))
 app.add_handler(CommandHandler("clear", clear))
+app.add_handler(CommandHandler("debug", debug))
 app.add_handler(MessageHandler(filters.Document.PDF, handle_pdf))
 app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, search))
 
