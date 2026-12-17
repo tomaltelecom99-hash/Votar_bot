@@ -7,6 +7,23 @@ TOKEN = os.environ.get("TOKEN")
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 voter_lines = []
 
+def clean(s):
+    s = s.replace("×", "ক্ত").replace("Ï", "\u09cb")
+    s = re.sub(r"\u09cb([ক-হড়ঢ়য়])া", r"\1ো", s)
+    s = re.sub(r"ি([ক-হ]্[ক-হ])", r"\1ি", s)
+    s = re.sub(r"ি([ক-হড়ঢ়য়])", r"\1ি", s)
+    s = re.sub(r"([ক-হ])র্(?![ক-হ])", r"র্\1", s)
+    words = {
+        "পিশা": "পেশা", "বিগম": "বেগম", "শিখ": "শেখ",
+        "তিরখ": "তারিখ", "নিবাচনী": "নির্বাচনী",
+        "সদিয়া": "সাদিয়া", "মিহলা": "মহিলা",
+        "পুুরুষ": "পুরুষ", "জিলা": "জেলা",
+        "উপজিলা": "উপজেলা", "ইউনয়ন": "ইউনিয়ন",
+    }
+    for a, b in words.items():
+        s = s.replace(a, b)
+    return s
+
 def skeleton(s):
     s = s.replace("য়", "য").replace("ড়", "ড").replace("ঢ়", "ঢ")
     s = re.sub(r"[ািীুূৃেৈোৌংঃঁ্‌‍]", "", s)
@@ -28,7 +45,7 @@ async def handle_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for page in doc:
         for line in page.get_text().split("\n"):
             if line.strip():
-                voter_lines.append(line.strip())
+                voter_lines.append(clean(line.strip()))
                 count += 1
     await update.message.reply_text(f"হয়ে গেছে! ✅ {len(doc)} পেজ, {count} লাইন পড়ছি। এখন মোট {len(voter_lines)} লাইন আছে। এখন নাম লিখে খুঁজো।")
 
