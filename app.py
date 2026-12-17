@@ -22,7 +22,8 @@ def clean(s):
         "মিহলা": "মহিলা", "জিলা": "জেলা", "উপজিলা": "উপজেলা",
         "ডিঙন": "উদ্দিন", "ফিরাজা": "ফিরোজা", "ফোতমা": "ফাতেমা",
         "মোর্টফা": "মোস্তফা", "গৃিহণী": "গৃহিণী", "গুিহণী": "গৃহিণী",
-        "গুহিনী": "গৃহিণী",
+        "গুহিনী": "গৃহিণী", "ছেহাসন": "হোসেন", "হোসন": "হোসেন",
+        "টলতানা": "সুলতানা", "আসা্চল": "আসাদুল",
     }
     for a, b in words.items():
         s = s.replace(a, b)
@@ -36,6 +37,12 @@ def skeleton(s):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("স্বাগতম! আপনার নাম লিখে পাঠান, আমি ভোটার লিস্টে খুঁজে দিচ্ছি।")
+
+async def clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    voter_lines.clear()
+    await update.message.reply_text("সব পুরান লিস্ট মুছে ফেলছি। এখন PDF গুলা একবার করে পাঠাও।")
 
 async def handle_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
@@ -57,10 +64,14 @@ async def search(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not voter_lines:
         await update.message.reply_text("ভোটার লিস্ট আপলোড হয়নি। আগে অ্যাডমিনকে PDF পাঠাতে বলুন।")
         return
-    name = skeleton(update.message.text.strip())
+    query = [skeleton(w) for w in update.message.text.strip().split() if skeleton(w)]
     results = []
     for i, line in enumerate(voter_lines):
-        if "নাম" in line and name and name in skeleton(line):
+        if "নাম" not in line:
+            continue
+        name_part = line.split("নাম", 1)[-1]
+        name_words = [skeleton(w) for w in name_part.split() if skeleton(w)]
+        if query and all(any(nw == q or nw.startswith(q) for nw in name_words) for q in query):
             results.append("\n".join(voter_lines[i:i+6]))
             if len(results) >= 5:
                 break
@@ -72,6 +83,7 @@ async def search(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 app = Application.builder().token(TOKEN).build()
 app.add_handler(CommandHandler("start", start))
+app.add_handler(CommandHandler("clear", clear))
 app.add_handler(MessageHandler(filters.Document.PDF, handle_pdf))
 app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, search))
 
