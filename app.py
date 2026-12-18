@@ -73,23 +73,18 @@ def db_files():
     return sorted(DIR.glob("*.db")) if DIR.exists() else []
 
 def buttons(items, prefix):
-    rows, row = [], []
+    rows = []
     for i, item in enumerate(items):
-        row.append(InlineKeyboardButton(item, callback_data=prefix + ":" + str(i)))
-        if len(row) == 2:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
+        rows.append([InlineKeyboardButton(item, callback_data=prefix + ":" + str(i))])
     return InlineKeyboardMarkup(rows)
 
 async def start(update, context):
     context.user_data.clear()
     ds = sorted(AREAS.keys())
     if not ds:
-        await update.message.reply_text("নাম লিখে পাঠাও। পিতার নামসহ: নাম, পিতার নাম")
+        await update.message.reply_text("নাম লিখে পাঠাও")
     else:
-        await update.message.reply_text("প্রথমে জেলা বেছে নাও:", reply_markup=buttons(ds, "d"))
+        await update.message.reply_text("-- জেলা সিলেক্ট করুন --", reply_markup=buttons(ds, "d"))
 
 async def on_button(update, context):
     q = update.callback_query
@@ -99,23 +94,23 @@ async def on_button(update, context):
     if kind == "d":
         d = sorted(AREAS.keys())[idx]
         context.user_data["district"] = d
-        await q.edit_message_text("জেলা: " + d + "\nউপজেলা বেছে নাও:", reply_markup=buttons(sorted(AREAS[d]), "u"))
+        await q.edit_message_text("-- উপজেলা সিলেক্ট করুন --", reply_markup=buttons(sorted(AREAS[d]), "u"))
     elif kind == "u":
         d = context.user_data["district"]
         u = sorted(AREAS[d])[idx]
         context.user_data["upazila"] = u
         uns = sorted(AREAS[d][u])
         if uns:
-            await q.edit_message_text("জেলা: " + d + "\nউপজেলা: " + u + "\nইউনিয়ন/এলাকা বেছে নাও:", reply_markup=buttons(["সব এলাকা"] + uns, "un"))
+            await q.edit_message_text("-- ইউনিয়ন/এলাকা সিলেক্ট করুন --", reply_markup=buttons(["সব এলাকা"] + uns, "un"))
         else:
             context.user_data["union"] = ""
-            await q.edit_message_text("জেলা: " + d + "\nউপজেলা: " + u + "\n\nনাম লিখে পাঠাও। পিতার নামসহ: নাম, পিতার নাম")
+            await q.edit_message_text("নাম লিখে পাঠাও")
     else:
         d = context.user_data["district"]
         u = context.user_data["upazila"]
         un = (["সব এলাকা"] + sorted(AREAS[d][u]))[idx]
         context.user_data["union"] = "" if un == "সব এলাকা" else un
-        await q.edit_message_text("জেলা: " + d + "\nউপজেলা: " + u + "\nএলাকা: " + un + "\n\nনাম লিখে পাঠাও। পিতার নামসহ: নাম, পিতার নাম")
+        await q.edit_message_text("জেলা: " + d + "\nউপজেলা: " + u + "\nএলাকা: " + un + "\n\nনাম লিখে পাঠাও। পিতার নামসহ লিখতে পারো, মাঝখানে কমা দিয়া।")
 
 async def status(update, context):
     if update.effective_user.id == ADMIN_ID:
@@ -155,37 +150,4 @@ def search(text, area):
         con.close()
         for r in rows:
             r = dict(r)
-            if r.get("voter_no") not in seen and len(results) < MAXR:
-                seen.add(r.get("voter_no"))
-                results.append(r)
-    return results, total
-
-async def handle(update, context):
-    if not db_files():
-        await update.message.reply_text("লিস্ট এখনো লোড হয়নি, একটু পরে চেষ্টা করো।")
-        return
-    text = update.message.text.strip()
-    area = {k: context.user_data.get(k, "") for k in ["district", "upazila", "union"]}
-    results, total = search(text, area)
-    if not results:
-        await update.message.reply_text("“" + text + "” এই এলাকায় পাওয়া যায়নি। /start দিয়ে এলাকা বদলাও।")
-        return
-    await update.message.reply_text(str(total) + " জন পাওয়া গেছে, প্রথম " + str(min(total, MAXR)) + " জন:")
-    for r in results:
-        msg = "নাম: " + clean(r.get("name")) + "\nভোটার নং: " + clean(r.get("voter_no"))
-        msg += "\nপিতা: " + clean(r.get("father")) + "\nমাতা: " + clean(r.get("mother"))
-        msg += "\nপেশা: " + clean(r.get("occupation")) + ", জন্ম: " + clean(r.get("dob"))
-        msg += "\nঠিকানা: " + clean(r.get("address"))
-        await update.message.reply_text(msg)
-
-app = Application.builder().token(TOKEN).post_init(load_saved).build()
-app.add_handler(CommandHandler("start", start))
-app.add_handler(CommandHandler("status", status))
-app.add_handler(CallbackQueryHandler(on_button))
-app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle))
-url = os.environ.get("RENDER_EXTERNAL_URL")
-port = int(os.environ.get("PORT", 10000))
-if url:
-    app.run_webhook(listen="0.0.0.0", port=port, url_path=TOKEN, webhook_url=url + "/" + TOKEN)
-else:
-    app.run_polling()
+           
