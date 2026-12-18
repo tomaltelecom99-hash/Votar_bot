@@ -1,7 +1,8 @@
 import os, re, sqlite3, unicodedata, urllib.request, urllib.parse, http.cookiejar
 from pathlib import Path
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import (Application, CommandHandler, MessageHandler,
+                          CallbackQueryHandler, filters, ContextTypes)
 
 TOKEN = os.environ.get("TOKEN") or os.environ.get("BOT_TOKEN")
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
@@ -9,6 +10,7 @@ DRIVE_IDS = [x.strip() for x in os.environ.get("DRIVE_FILE_ID", "").split(",") i
 DB_DIR = Path("/tmp/databases")
 MAX_RESULTS = 50
 BN_TO_EN = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+AREAS = {}   # জেলা -> উপজেলা -> ইউনিয়নের সেট
 
 def clean(s):
     s = str(s or "").replace("\x00", "").strip()
@@ -53,21 +55,40 @@ def download_drive(fid, dest):
 def db_files():
     return sorted(DB_DIR.glob("*.db")) if DB_DIR.exists() else []
 
+def parse_area(address):
+    a = str(address or "")
+    def grab(labels):
+        for label in labels:
+            m = re.search(label + r"\s*[:ঃ]?\s*([^,;]+)", a)
+            if m:
+                return clean(m.group(1))
+        return ""
+    district = grab(["জেলা"])
+    upazila = grab(["উপজেলা", "থানা"])
+    union = grab(["ইউনিয়ন", "ইউনিয়ন", "ওয়ার্ড", "ওয়ার্ড"])
+    return district, upazila, union
+
 def prepare(db_path):
     con = sqlite3.connect(db_path)
     cols = [r[1] for r in con.execute("PRAGMA table_info(voters)")]
     print(db_path, "columns:", cols)
-    for col in ["name_c", "father_c", "name_s", "father_s"]:
+    for col in ["name_c", "father_c", "name_s", "father_s", "addr_c"]:
         if col not in cols:
             con.execute(f"ALTER TABLE voters ADD COLUMN {col} TEXT")
-    rows = con.execute("SELECT rowid, name, father FROM voters").fetchall()
+    rows = con.execute("SELECT rowid, name, father, address FROM voters").fetchall()
     con.executemany(
-        "UPDATE voters SET name_c=?, father_c=?, name_s=?, father_s=? WHERE rowid=?",
-        [(exact_compact(n), exact_compact(f), skeleton(n), skeleton(f), rid)
-         for rid, n, f in rows])
+        "UPDATE voters SET name_c=?, father_c=?, name_s=?, father_s=?, addr_c=? WHERE rowid=?",
+        [(exact_compact(n), exact_compact(f), skeleton(n), skeleton(f),
+          exact_compact(a), rid) for rid, n, f, a in rows])
     con.commit()
-    print(db_path, "normalized", len(rows), "rows")
     con.close()
+    for _, _, _, address in rows:
+        d, u, un = parse_area(address)
+        if d:
+            AREAS.setdefault(d, {}).setdefault(u or "সব উপজেলা", set())
+            if un:
+                AREAS[d][u or "সব উপজেলা"].add(un)
+    print(db_path, "normalized", len(rows), "rows, areas:", AREAS)
 
 def total_voters():
     total = 0
@@ -91,6 +112,73 @@ async def load_saved(app):
             print("Drive load failed:", e)
     print(f"Loaded {len(db_files())} databases, {total_voters()} voters")
 
+def buttons(items, prefix):
+    rows, row = [], []
+    for i, item in enumerate(items):
+        row.append(InlineKeyboardButton(item, callback_data=f"{prefix}:{i}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return InlineKeyboardMarkup(rows)
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.clear()
+    districts = sorted(AREAS.keys())
+    if not districts:
+        await update.message.reply_text(
+            "নাম লিখে পাঠাও, আমি ভোটার তালিকা থেকে খুঁজে দেবো।\n"
+            "একই নামে অনেকজন থাকলে লিখো: নাম, পিতার নাম")
+        return
+    await update.message.reply_text("প্রথমে জেলা বেছে নাও:",
+                                    reply_markup=buttons(districts, "d"))
+
+async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    kind, idx = query.data.split(":")
+    idx = int(idx)
+    if kind == "d":
+        district = sorted(AREAS.keys())[idx]
+        context.user_data["district"] = district
+        upazilas = sorted(AREAS[district].keys())
+        await query.edit_message_text(
+            f"জেলা: {district}\nএবার উপজেলা বেছে নাও:",
+            reply_markup=buttons(upazilas, "u"))
+    elif kind == "u":
+        district = context.user_data.get("district", "")
+        upazila = sorted(AREAS.get(district, {}).keys())[idx]
+        context.user_data["upazila"] = upazila
+        unions = sorted(AREAS[district][upazila])
+        if not unions:
+            context.user_data["union"] = ""
+            await query.edit_message_text(
+                f"জেলা: {district}\nউপজেলা: {upazila}\n\n"
+                "এবার নাম লিখে পাঠাও।\n"
+                "পিতার নামসহ খুঁজতে লিখো: নাম, পিতার নাম")
+        else:
+            await query.edit_message_text(
+                f"জেলা: {district}\nউপজেলা: {upazila}\nএবার ইউনিয়ন বেছে নাও:",
+                reply_markup=buttons(["সব ইউনিয়ন"] + unions, "un"))
+    elif kind == "un":
+        district = context.user_data.get("district", "")
+        upazila = context.user_data.get("upazila", "")
+        unions = ["সব ইউনিয়ন"] + sorted(AREAS[district][upazila])
+        union = unions[idx]
+        context.user_data["union"] = "" if union == "সব ইউনিয়ন" else union
+        await query.edit_message_text(
+            f"জেলা: {district}\nউপজেলা: {upazila}\nইউনিয়ন: {union}\n\n"
+            "এবার নাম লিখে পাঠাও।\n"
+            "পিতার নামসহ খুঁজতে লিখো: নাম, পিতার নাম")
+
+async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    await update.message.reply_text(
+        f"বটে এখন {len(db_files())}টা ডাটাবেসে মোট {total_voters()} জন ভোটার আছে।\n"
+        f"এলাকা: {AREAS}")
+
 def run_query(con, where, params):
     rows = con.execute(
         f"SELECT * FROM voters WHERE {where} ORDER BY LENGTH(name) LIMIT ?",
@@ -98,7 +186,7 @@ def run_query(con, where, params):
     total = con.execute(f"SELECT COUNT(*) FROM voters WHERE {where}", params).fetchone()[0]
     return [dict(r) for r in rows], total
 
-def search_one(db_path, q, digits):
+def search_one(db_path, q, digits, area):
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
@@ -110,32 +198,37 @@ def search_one(db_path, q, digits):
             name, father = [x.strip() for x in q.split(",", 1)]
         else:
             name, father = q, ""
-        # ১ম ধাপ: হুবহু, ফাঁক বাদে
-        # ২য় ধাপ: না পাইলে ঢিলা
+        area_where, area_params = [], []
+        for key in ["district", "upazila", "union"]:
+            value = area.get(key, "")
+            if value and not value.startswith("সব"):
+                area_where.append("addr_c LIKE ?")
+                area_params.append(f"%{exact_compact(value)}%")
         for name_col, father_col, func in [
                 ("name_c", "father_c", exact_compact),
                 ("name_s", "father_s", skeleton)]:
             n, f = func(name), func(father)
             if not n:
                 return [], 0
-            where, params = f"{name_col} LIKE ?", [f"%{n}%"]
+            where_parts = [f"{name_col} LIKE ?"] + area_where
+            params = [f"%{n}%"] + area_params
             if f:
-                where += f" AND {father_col} LIKE ?"
+                where_parts.append(f"{father_col} LIKE ?")
                 params.append(f"%{f}%")
-            rows, total = run_query(con, where, params)
+            rows, total = run_query(con, " AND ".join(where_parts), params)
             if total > 0:
                 return rows, total
         return [], 0
     finally:
         con.close()
 
-def search(query):
+def search(query, area):
     q = query.replace("،", ",").strip()
     digits = q.translate(BN_TO_EN).replace(" ", "").replace("-", "")
     results, total, seen = [], 0, set()
     for db_path in db_files():
         try:
-            rows, count = search_one(db_path, q, digits)
+            rows, count = search_one(db_path, q, digits, area)
         except Exception as e:
             print("Search failed:", db_path, e)
             continue
@@ -154,41 +247,18 @@ def format_record(r):
             f"পেশা: {clean(r.get('occupation'))}, জন্ম তারিখ: {clean(r.get('dob'))}\n"
             f"ঠিকানা: {clean(r.get('address'))}")
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "নাম লিখে পাঠাও, আমি ভোটার তালিকা থেকে খুঁজে দেবো।\n"
-        "ভোটার নং দিয়েও খোঁজা যাবে (বাংলা বা ইংরেজি অঙ্কে)।\n"
-        "একই নামে অনেকজন থাকলে এভাবে লিখো: নাম, পিতার নাম")
-
-async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != ADMIN_ID:
-        return
-    await update.message.reply_text(f"বটে এখন {len(db_files())}টা ডাটাবেসে মোট {total_voters()} জন ভোটার আছে।")
-
 async def handle_search(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not db_files():
         await update.message.reply_text("ভোটার লিস্ট এখনো লোড হয়নি। একটু পরে আবার চেষ্টা করুন।")
         return
     text = update.message.text.strip()
-    results, total = search(text)
+    area = {k: context.user_data.get(k, "") for k in ["district", "upazila", "union"]}
+    results, total = search(text, area)
     if not results:
-        await update.message.reply_text(f"“{text}” খুঁজে পাওয়া যায়নি। বানানটা দেখে আবার চেষ্টা করো।")
+        await update.message.reply_text(
+            f"“{text}” এই এলাকায় পাওয়া যায়নি। বানান দেখো, "
+            "অথবা /start দিয়ে এলাকা বদলে আবার চেষ্টা করো।")
         return
     await update.message.reply_text(
         f"{total} জন পাওয়া গেছে" +
-        (f", প্রথম {MAX_RESULTS} জন দেখাচ্ছি। নির্দিষ্ট করতে লিখো: নাম, পিতার নাম"
-         if total > MAX_RESULTS else ":"))
-    for r in results:
-        await update.message.reply_text(format_record(r))
-
-app = Application.builder().token(TOKEN).post_init(load_saved).build()
-app.add_handler(CommandHandler("start", start))
-app.add_handler(CommandHandler("status", status))
-app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_search))
-
-port = int(os.environ.get("PORT", 10000))
-url = os.environ.get("RENDER_EXTERNAL_URL")
-if url:
-    app.run_webhook(listen="0.0.0.0", port=port, url_path=TOKEN, webhook_url=f"{url}/{TOKEN}")
-else:
-    app.run_polling()
+        (
