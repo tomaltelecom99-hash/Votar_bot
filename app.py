@@ -1,11 +1,12 @@
-import os, re, json
+import os, re, json, urllib.request
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 
 TOKEN = os.environ.get("TOKEN")
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
-FILE_ID = os.environ.get("DATABASE_FILE_ID", "")
+DRIVE_IDS = [x.strip() for x in os.environ.get("DRIVE_FILE_ID", "").split(",") if x.strip()]
 voters = []
+seen = set()
 
 def clean(s):
     s = str(s or "").replace("\x00", "").strip()
@@ -21,6 +22,17 @@ def skeleton(s):
 def normal(s):
     return re.sub(r"[^ঀ-৿0-9]", "", s)
 
+def add_records(records):
+    added = 0
+    for v in records:
+        key = (clean(v.get("voter_no")), clean(v.get("name")), clean(v.get("dob")))
+        if key in seen:
+            continue
+        seen.add(key)
+        voters.append(v)
+        added += 1
+    return added
+
 def show(v):
     return (
         f"ক্রমিক: {clean(v.get('serial'))}\n"
@@ -33,19 +45,24 @@ def show(v):
     )
 
 async def load_saved(app):
-    if not FILE_ID:
-        return
-    try:
-        f = await app.bot.get_file(FILE_ID)
-        data = bytes(await f.download_as_bytearray())
-        voters.clear()
-        voters.extend(json.loads(data.decode("utf-8")))
-        print(f"Loaded {len(voters)} voters")
-    except Exception as e:
-        print("Load failed:", e)
+    for fid in DRIVE_IDS:
+        try:
+            url = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            data = urllib.request.urlopen(req, timeout=60).read()
+            add_records(json.loads(data.decode("utf-8")))
+            print(f"Drive file loaded, total {len(voters)}")
+        except Exception as e:
+            print("Drive load failed:", e)
+    print(f"Loaded {len(voters)} voters")
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("স্বাগতম! আপনার নাম লিখে পাঠান, আমি ভোটার লিস্টে খুঁজে দিচ্ছি।")
+
+async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    await update.message.reply_text(f"বটে এখন মোট {len(voters)} জন ভোটার আছে।")
 
 async def handle_json(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
@@ -57,17 +74,14 @@ async def handle_json(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         records = json.loads(data.decode("utf-8"))
     except Exception:
-        await update.message.reply_text("এই ফাইলটা পড়তে পারলাম না। database.json ফাইলটাই পাঠাও।")
+        await update.message.reply_text("এই ফাইলটা পড়তে পারলাম না। JSON ফাইলটাই পাঠাও।")
         return
-    voters.clear()
-    voters.extend(records)
-    await update.message.reply_text(f"হয়ে গেছে! ✅ মোট {len(voters)} জন ভোটারের তথ্য নিছি।")
-    await update.message.reply_text("নিচের লম্বা কোডটা কপি করে Render এ DATABASE_FILE_ID নামে বসাও:")
-    await update.message.reply_text(doc.file_id)
+    added = add_records(records)
+    await update.message.reply_text(f"হয়ে গেছে! ✅ নতুন {added} জন, সব মিলিয়ে মোট {len(voters)} জন।")
 
 async def search(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not voters:
-        await update.message.reply_text("ভোটার লিস্ট আপলোড হয়নি। আগে অ্যাডমিনকে database.json পাঠাতে বলুন।")
+        await update.message.reply_text("ভোটার লিস্ট এখনো লোড হয়নি। একটু পরে আবার চেষ্টা করুন।")
         return
     text = update.message.text.strip()
     for mode in ["exact", "skeleton"]:
@@ -90,6 +104,7 @@ async def search(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 app = Application.builder().token(TOKEN).post_init(load_saved).build()
 app.add_handler(CommandHandler("start", start))
+app.add_handler(CommandHandler("status", status))
 app.add_handler(MessageHandler(filters.Document.ALL, handle_json))
 app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, search))
 
