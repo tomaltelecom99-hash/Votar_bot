@@ -7,7 +7,7 @@ TOKEN = os.environ.get("TOKEN")
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 IDS = [x.strip() for x in os.environ.get("DRIVE_FILE_ID", "").split(",") if x.strip()]
 DIR = Path("/tmp/databases")
-MAXR = 150
+MAXR = 50
 BN = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 AREAS = {}
 STATE = "শুরু হয়নি"
@@ -132,7 +132,7 @@ async def on_button(update, context):
         u = context.user_data["upazila"]
         un = (["সব এলাকা"] + sorted(AREAS[d][u]))[idx]
         context.user_data["union"] = "" if un == "সব এলাকা" else un
-        await q.edit_message_text("জেলা: " + d + "\nউপজেলা: " + u + "\nএলাকা: " + un + "\n\nনাম লিখে পাঠাও। পিতার নামসহ লিখতে পারো, মাঝখানে কমা দিয়া।")
+        await q.edit_message_text("জেলা: " + d + "\nউপজেলা: " + u + "\nএলাকা: " + un + "\n\nনাম লিখে পাঠাও। পিতার নামসহ লিখতে পারো, মাঝখানে কমা দিয়া। ঠিকানাসহ খুঁজতে নামের পরে @ দিয়া ঠিকানা লিখো।")
 
 async def status(update, context):
     if update.effective_user.id == ADMIN_ID:
@@ -145,6 +145,9 @@ async def status(update, context):
 
 def search(text, area):
     digits = text.translate(BN).replace(" ", "").replace("-", "")
+    addr_q = ""
+    if "@" in text:
+        text, addr_q = [x.strip() for x in text.split("@", 1)]
     if "," in text:
         name, father = [x.strip() for x in text.split(",", 1)]
     else:
@@ -161,6 +164,9 @@ def search(text, area):
             if father:
                 parts.append("father_c LIKE ?")
                 params.append("%" + exact(father) + "%")
+            if addr_q:
+                parts.append("addr_c LIKE ?")
+                params.append("%" + exact(addr_q) + "%")
             for key in ["district", "upazila", "union"]:
                 v = area.get(key, "")
                 if v and not v.startswith("সব"):
@@ -185,7 +191,7 @@ async def handle(update, context):
     area = {k: context.user_data.get(k, "") for k in ["district", "upazila", "union"]}
     results, total = search(text, area)
     if not results:
-        await update.message.reply_text("এই এলাকায় পাওয়া যায়নি। /start দিয়ে এলাকা বদলাও।")
+        await update.message.reply_text("পাওয়া যায়নি। বানান বদলে বা ঠিকানা ছোট করে আবার চেষ্টা করো।")
         return
     await update.message.reply_text(str(total) + " জন পাওয়া গেছে, প্রথম " + str(min(total, MAXR)) + " জন:")
     for r in results:
