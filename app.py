@@ -1,4 +1,4 @@
-import os, re, json, urllib.request, urllib.parse, http.cookiejar
+import os, re, json, sqlite3, urllib.request, urllib.parse, http.cookiejar
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 
@@ -59,13 +59,28 @@ def download_drive(fid):
             data = opener.open(action.group(1) + "?" + query, timeout=60).read()
     return data
 
+def inspect_sqlite(data):
+    with open("/tmp/data.db", "wb") as f:
+        f.write(data)
+    con = sqlite3.connect("/tmp/data.db")
+    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    print("TABLES:", tables)
+    for t in tables:
+        cols = [r[1] for r in con.execute(f"PRAGMA table_info({t})")]
+        count = con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+        print(f"TABLE {t} rows={count} columns={cols}")
+    con.close()
+
 async def load_saved(app):
     for fid in DRIVE_IDS:
         try:
             data = download_drive(fid)
-            print("Downloaded bytes:", len(data), data[:50])
-            add_records(json.loads(data.decode("utf-8")))
-            print(f"Drive file loaded, total {len(voters)}")
+            print("Downloaded bytes:", len(data), data[:30])
+            if data[:6] == b"SQLite":
+                inspect_sqlite(data)
+            else:
+                add_records(json.loads(data.decode("utf-8")))
+                print(f"Drive file loaded, total {len(voters)}")
         except Exception as e:
             print("Drive load failed:", e)
     print(f"Loaded {len(voters)} voters")
