@@ -4,6 +4,7 @@ from telegram.ext import Application, CommandHandler, MessageHandler, filters, C
 
 TOKEN = os.environ.get("TOKEN")
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
+FILE_ID = os.environ.get("DATABASE_FILE_ID", "")
 voters = []
 
 def clean(s):
@@ -31,6 +32,18 @@ def show(v):
         f"ঠিকানা: {clean(v.get('address'))}"
     )
 
+async def load_saved(app):
+    if not FILE_ID:
+        return
+    try:
+        f = await app.bot.get_file(FILE_ID)
+        data = bytes(await f.download_as_bytearray())
+        voters.clear()
+        voters.extend(json.loads(data.decode("utf-8")))
+        print(f"Loaded {len(voters)} voters")
+    except Exception as e:
+        print("Load failed:", e)
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("স্বাগতম! আপনার নাম লিখে পাঠান, আমি ভোটার লিস্টে খুঁজে দিচ্ছি।")
 
@@ -38,7 +51,8 @@ async def handle_json(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         await update.message.reply_text("শুধু অ্যাডমিন লিস্ট আপলোড করতে পারবে।")
         return
-    f = await update.message.document.get_file()
+    doc = update.message.document
+    f = await doc.get_file()
     data = bytes(await f.download_as_bytearray())
     try:
         records = json.loads(data.decode("utf-8"))
@@ -47,7 +61,9 @@ async def handle_json(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     voters.clear()
     voters.extend(records)
-    await update.message.reply_text(f"হয়ে গেছে! ✅ মোট {len(voters)} জন ভোটারের তথ্য নিছি। এখন নাম লিখে টেস্ট করো।")
+    await update.message.reply_text(f"হয়ে গেছে! ✅ মোট {len(voters)} জন ভোটারের তথ্য নিছি।")
+    await update.message.reply_text("নিচের লম্বা কোডটা কপি করে Render এ DATABASE_FILE_ID নামে বসাও:")
+    await update.message.reply_text(doc.file_id)
 
 async def search(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not voters:
@@ -72,7 +88,7 @@ async def search(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
     await update.message.reply_text("দুঃখিত, এই নামে কাউকে পাইনি। বানানটা লিস্টের মতো করে আবার লিখুন।")
 
-app = Application.builder().token(TOKEN).build()
+app = Application.builder().token(TOKEN).post_init(load_saved).build()
 app.add_handler(CommandHandler("start", start))
 app.add_handler(MessageHandler(filters.Document.ALL, handle_json))
 app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, search))
