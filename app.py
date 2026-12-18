@@ -1,4 +1,4 @@
-import os, re, sqlite3, unicodedata, urllib.request, urllib.parse, http.cookiejar
+import os, re, sqlite3, shutil, unicodedata, urllib.request, urllib.parse, http.cookiejar
 from pathlib import Path
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters
@@ -27,15 +27,20 @@ def download(fid, dest):
     jar = http.cookiejar.CookieJar()
     op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     op.addheaders = [("User-Agent", "Mozilla/5.0")]
-    data = op.open("https://drive.google.com/uc?export=download&id=" + fid, timeout=120).read()
-    if data[:1] == b"<":
-        html = data.decode("utf-8", "ignore")
+    resp = op.open("https://drive.google.com/uc?export=download&id=" + fid, timeout=120)
+    first = resp.read(1)
+    if first == b"<":
+        html = (first + resp.read()).decode("utf-8", "ignore")
         m = re.search(r'action="([^"]+)"', html)
-        if m:
-            f = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', html))
-            data = op.open(m.group(1) + "?" + urllib.parse.urlencode(f), timeout=120).read()
-    dest.write_bytes(data)
-    print("Downloaded", len(data))
+        f = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', html))
+        resp = op.open(m.group(1) + "?" + urllib.parse.urlencode(f), timeout=120)
+        with open(dest, "wb") as out:
+            shutil.copyfileobj(resp, out, 1024 * 256)
+    else:
+        with open(dest, "wb") as out:
+            out.write(first)
+            shutil.copyfileobj(resp, out, 1024 * 256)
+    print("Downloaded", dest.stat().st_size)
 
 def prepare(path):
     con = sqlite3.connect(path)
@@ -43,21 +48,22 @@ def prepare(path):
     for c in ["name_c", "father_c", "addr_c"]:
         if c not in cols:
             con.execute("ALTER TABLE voters ADD COLUMN " + c + " TEXT")
-    rows = con.execute("SELECT rowid,name,father,address FROM voters").fetchall()
-    con.executemany("UPDATE voters SET name_c=?,father_c=?,addr_c=? WHERE rowid=?",
-        [(exact(n), exact(f), exact(a), rid) for rid, n, f, a in rows])
+    cur = con.execute("SELECT rowid,name,father,address FROM voters")
+    batch, count = [], 0
+    for rid, n, f, a in cur:
+        batch.append((exact(n), exact(f), exact(a), rid))
+        parts = [clean(x) for x in str(a or "").split(",") if clean(x)]
+        if len(parts) >= 3:
+            AREAS.setdefault(parts[-1], {}).setdefault(parts[-2], set()).add(parts[0])
+        count += 1
+        if len(batch) >= 5000:
+            con.executemany("UPDATE voters SET name_c=?,father_c=?,addr_c=? WHERE rowid=?", batch)
+            batch = []
+    if batch:
+        con.executemany("UPDATE voters SET name_c=?,father_c=?,addr_c=? WHERE rowid=?", batch)
     con.commit()
     con.close()
-    for rid, n, f, a in rows:
-        parts = [clean(x) for x in str(a or "").split(",") if clean(x)]
-        d = parts[-1] if len(parts) >= 3 else ""
-        u = parts[-2] if len(parts) >= 3 else "সব উপজেলা"
-        un = parts[0] if len(parts) >= 3 else ""
-        if d:
-            AREAS.setdefault(d, {}).setdefault(u, set())
-            if un:
-                AREAS[d][u].add(un)
-    print("Ready", len(rows))
+    print("Ready", count)
 
 async def load_saved(app):
     DIR.mkdir(parents=True, exist_ok=True)
@@ -150,7 +156,6 @@ def search(text, area):
         con.close()
         for r in rows:
             r = dict(r)
-           
             if r.get("voter_no") not in seen and len(results) < MAXR:
                 seen.add(r.get("voter_no"))
                 results.append(r)
