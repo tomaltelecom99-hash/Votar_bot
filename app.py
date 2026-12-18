@@ -1,182 +1,167 @@
-import os, re, json, sqlite3, urllib.request, urllib.parse, http.cookiejar
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+# -*- coding: utf-8 -*-
+"""
+Voter info Telegram bot — একসাথে অনেক database, Google Drive থেকে আসবে।
+কোনো pip install লাগবে না, শুধু Python থাকলেই চলবে।
 
-TOKEN = os.environ.get("TOKEN")
-ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
-DRIVE_IDS = [x.strip() for x in os.environ.get("DRIVE_FILE_ID", "").split(",") if x.strip()]
-voters = []
-seen = set()
+আগে voters.db ফাইলটা Google Drive-এ আপলোড করে শেয়ারিং
+"Anyone with the link" করে দাও, তারপর লিংক থেকে FILE_ID নাও।
+লিংক দেখতে এমন: https://drive.google.com/file/d/FILE_ID/view
 
-def clean(s):
-    s = str(s or "").replace("\x00", "").strip()
-    s = s.replace("আেয়শা", "আয়েশা").replace("জােয়দা", "জায়েদা")
-    s = s.replace("গৃহিনী", "গৃহিণী")
-    return re.sub(r"^[, ]+", "", s)
+চালানো (যত খুশি DB, কমা দিয়ে আলাদা করে):
+  BOT_TOKEN=তোমার_টোকেন DRIVE_FILE_IDS=নাম1:FILE_ID1,নাম2:FILE_ID2 python bot_multi_db.py
+  যেমন: DRIVE_FILE_IDS=mymensingh10:abc123,gaffargaon:def456
 
-def skeleton(s):
-    s = s.replace("য়", "য").replace("ড়", "ড").replace("ঢ়", "ঢ")
-    s = re.sub(r"[ািীুূৃেৈোৌংঃঁ্‌‍]", "", s)
-    return re.sub(r"[^ঀ-৿0-9]", "", s)
+বট প্রথমবার চালু হলে Drive থেকে সব DB ডাউনলোড করে databases/ ফোল্ডারে
+রেখে দেবে, এরপর সবগুলোতে একসাথে সার্চ করবে। নিজের কাছে DB ফাইল থাকলে
+সরাসরি databases/ ফোল্ডারে রেখে দিলেও হবে।
+"""
+import json
+import os
+import sqlite3
+import time
+import unicodedata
+import urllib.parse
+import urllib.request
+from pathlib import Path
 
-def normal(s):
-    return re.sub(r"[^ঀ-৿0-9]", "", s)
+DB_DIR = Path(__file__).parent / "databases"
+MAX_RESULTS = 10
 
-def add_records(records):
-    added = 0
-    for v in records:
-        key = (clean(v.get("voter_no")), clean(v.get("name")), clean(v.get("dob")), clean(v.get("address")))
-        if key in seen:
-            continue
-        seen.add(key)
-        voters.append(v)
-        added += 1
-    return added
+def db_files():
+    files = sorted(DB_DIR.glob("*.db")) if DB_DIR.exists() else []
+    legacy = Path(__file__).parent / "voters.db"
+    if legacy.exists():
+        files.append(legacy)
+    return files
 
-def show(v):
-    lines = []
-    labels = [("serial", "ক্রমিক"), ("name", "নাম"), ("voter_no", "ভোটার নং"),
-              ("father", "পিতা"), ("mother", "মাতা"), ("occupation", "পেশা"),
-              ("dob", "জন্ম তারিখ"), ("address", "ঠিকানা")]
-    for key, label in labels:
-        if clean(v.get(key)):
-            lines.append(f"{label}: {clean(v.get(key))}")
-    if len(lines) <= 1 and v.get("_raw"):
-        lines = [f"{k}: {clean(val)}" for k, val in v["_raw"].items() if clean(val)]
-    return "\n".join(lines)
-
-def download_drive(fid):
-    jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-    opener.addheaders = [("User-Agent", "Mozilla/5.0")]
-    url = f"https://drive.google.com/uc?export=download&id={fid}"
-    data = opener.open(url, timeout=60).read()
-    if data[:1] == b"<":
-        html = data.decode("utf-8", "ignore")
-        action = re.search(r'action="([^"]+)"', html)
-        if action:
-            fields = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', html))
-            query = urllib.parse.urlencode(fields)
-            data = opener.open(action.group(1) + "?" + query, timeout=60).read()
-    return data
-
-FIELD_WORDS = {
-    "serial": ["serial", "ক্রমিক", "sl_no", "slno"],
-    "name": ["name", "নাম", "voter_name"],
-    "voter_no": ["voter_no", "voter_number", "ভোটার নং", "ভোটার নম্বর", "nid", "id_no"],
-    "father": ["father", "পিতা"],
-    "mother": ["mother", "মাতা"],
-    "occupation": ["occupation", "পেশা", "profession"],
-    "dob": ["dob", "birth", "জন্ম"],
-    "address": ["address", "ঠিকানা", "village", "গ্রাম"],
-}
-
-def map_columns(cols):
-    mapping = {}
-    used = set()
-    for field, words in FIELD_WORDS.items():
-        for col in cols:
-            low = col.lower()
-            if col in used:
-                continue
-            if field == "name" and any(x in low for x in ["father", "mother", "পিতা", "মাতা"]):
-                continue
-            if any(w in low or w in col for w in words):
-                mapping[field] = col
-                used.add(col)
+def download(file_id, dest):
+    url = ("https://drive.usercontent.google.com/download"
+           f"?id={file_id}&export=download&confirm=t")
+    print(f"Drive থেকে {dest.name} ডাউনলোড হচ্ছে...")
+    tmp = dest.with_suffix(".db.part")
+    with urllib.request.urlopen(url, timeout=300) as resp, open(tmp, "wb") as f:
+        while True:
+            chunk = resp.read(1024 * 256)
+            if not chunk:
                 break
-    return mapping
+            f.write(chunk)
+    if tmp.stat().st_size < 1_000_000:
+        tmp.unlink(missing_ok=True)
+        raise SystemExit(f"{dest.name} ডাউনলোড হয়নি। Drive শেয়ারিং "
+                         "'Anyone with the link' করা আছে কিনা দেখো।")
+    tmp.rename(dest)
 
-def load_sqlite(data):
-    with open("/tmp/data.db", "wb") as f:
-        f.write(data)
-    con = sqlite3.connect("/tmp/data.db")
+def ensure_databases():
+    DB_DIR.mkdir(exist_ok=True)
+    spec = os.environ.get("DRIVE_FILE_IDS", "").strip()
+    if not spec:
+        spec = os.environ.get("DRIVE_FILE_ID", "").strip()
+        if spec:
+            spec = "voters:" + spec
+    for item in [x.strip() for x in spec.split(",") if x.strip()]:
+        name, _, file_id = item.partition(":")
+        if not file_id:
+            name, file_id = f"db{abs(hash(item)) % 9999}", item
+        dest = DB_DIR / (name if name.endswith(".db") else name + ".db")
+        if not (dest.exists() and dest.stat().st_size > 1_000_000):
+            download(file_id, dest)
+    files = db_files()
+    if not files:
+        raise SystemExit("কোনো DB পাওয়া যায়নি। DRIVE_FILE_IDS দাও অথবা "
+                         "databases/ ফোল্ডারে .db ফাইল রাখো।")
+    print(f"{len(files)}টা database তৈরি: " + ", ".join(f.name for f in files))
+
+BN_TO_EN = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+
+def normalize(text):
+    return unicodedata.normalize("NFC", (text or "").strip())
+
+def _search_one(db_path, q, digits):
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
-    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-    print("TABLES:", tables)
-    total = 0
-    for t in tables:
-        cols = [r[1] for r in con.execute(f"PRAGMA table_info({t})")]
-        count = con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-        print(f"TABLE {t} rows={count} columns={cols}")
-        if count == 0:
-            continue
-        mapping = map_columns(cols)
-        print("MAPPING:", mapping)
-        if "name" not in mapping:
-            continue
-        records = []
-        for row in con.execute(f"SELECT * FROM {t}"):
-            raw = dict(row)
-            rec = {field: raw.get(col, "") for field, col in mapping.items()}
-            rec["_raw"] = raw
-            records.append(rec)
-        total += add_records(records)
-    con.close()
-    return total
-
-async def load_saved(app):
-    for fid in DRIVE_IDS:
-        try:
-            data = download_drive(fid)
-            print("Downloaded bytes:", len(data), data[:30])
-            if data[:6] == b"SQLite":
-                added = load_sqlite(data)
-                print(f"DB loaded, added {added}, total {len(voters)}")
-            else:
-                add_records(json.loads(data.decode("utf-8")))
-                print(f"JSON loaded, total {len(voters)}")
-        except Exception as e:
-            print("Drive load failed:", e)
-    print(f"Loaded {len(voters)} voters")
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("স্বাগতম! আপনার নাম লিখে পাঠান, আমি ভোটার লিস্টে খুঁজে দিচ্ছি।")
-
-async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != ADMIN_ID:
-        return
-    await update.message.reply_text(f"বটে এখন মোট {len(voters)} জন ভোটার আছে।")
-
-async def handle_json(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != ADMIN_ID:
-        await update.message.reply_text("শুধু অ্যাডমিন লিস্ট আপলোড করতে পারবে।")
-        return
-    doc = update.message.document
-    f = await doc.get_file()
-    data = bytes(await f.download_as_bytearray())
     try:
-        if data[:6] == b"SQLite":
-            added = load_sqlite(data)
+        if digits.isdigit() and len(digits) >= 6:
+            rows = con.execute(
+                "SELECT * FROM voters WHERE voter_no_en = ? LIMIT ?",
+                (digits, MAX_RESULTS)).fetchall()
+            return [dict(r) for r in rows], len(rows)
+        if "," in q:
+            name, father = [normalize(x) for x in q.split(",", 1)]
+            where, params = "name LIKE ? AND father LIKE ?", (f"%{name}%", f"%{father}%")
         else:
-            added = add_records(json.loads(data.decode("utf-8")))
-    except Exception:
-        await update.message.reply_text("এই ফাইলটা পড়তে পারলাম না।")
-        return
-    await update.message.reply_text(f"হয়ে গেছে! ✅ নতুন {added} জন, সব মিলিয়ে মোট {len(voters)} জন।")
+            where, params = "name LIKE ?", (f"%{q}%",)
+        rows = con.execute(
+            f"SELECT * FROM voters WHERE {where} LIMIT ?",
+            params + (MAX_RESULTS,)).fetchall()
+        total = con.execute(
+            f"SELECT COUNT(*) FROM voters WHERE {where}", params).fetchone()[0]
+        return [dict(r) for r in rows], total
+    finally:
+        con.close()
 
-async def search(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not voters:
-        await update.message.reply_text("ভোটার লিস্ট এখনো লোড হয়নি। একটু পরে আবার চেষ্টা করুন।")
-        return
-    text = update.message.text.strip()
-    for mode in ["exact", "skeleton"]:
-        func = normal if mode == "exact" else skeleton
-        query = [func(w) for w in text.split() if func(w)]
-        results = []
-        for v in voters:
-            name_words = [func(w) for w in clean(v.get("name")).split() if func(w)]
-            if query and all(any(nw == q or nw.startswith(q) for nw in name_words) for q in query):
-                results.append(v)
-                if len(results) >= 5:
-                    break
-        if results:
-            for v in results:
-                await update.message.reply_text(show(v))
-            if len(results) == 5:
-                await update.message.reply_text("আরও আছে। পুরা নামটা লিখলে নির্দিষ্ট জনকে পাবা।")
-            return
-    await update.message.reply_text("দুঃখিত, এই নামে কাউকে পাইনি। বানানটা লিস্টের মতো করে আবার লিখুন।")
+def search(query):
+    """সব DB-তে একসাথে খোঁজো; একই ভোটার দুই DB-তে থাকলে একবারই দেখাও।"""
+    q = normalize(query).replace("،", ",")
+    digits = q.translate(BN_TO_EN).replace(" ", "").replace("-", "")
+    results, total, seen = [], 0, set()
+    for db_path in db_files():
+        rows, count = _search_one(db_path, q, digits)
+        total += count
+        for r in rows:
+            if r["voter_no"] not in seen and len(results) < MAX_RESULTS:
+                seen.add(r["voter_no"])
+                results.append(r)
+    return results, total
 
-app = Application.builder().token(TOKEN).post_init(load_saved).build()
-app.add_handler(CommandHandler("start
+def format_record(r):
+    return (f"নাম: {r['name']}\nভোটার নং: {r['voter_no']}\n"
+            f"পিতা: {r['father']}\nমাতা: {r['mother']}\n"
+            f"পেশা: {r['occupation']}, জন্ম তারিখ: {r['dob']}\n"
+            f"ঠিকানা: {r['address']}")
+
+def main():
+    ensure_databases()
+    token = os.environ.get("BOT_TOKEN", "").strip()
+    if not token:
+        raise SystemExit("BOT_TOKEN দাও, যেমন: BOT_TOKEN=তোমার_নতুন_টোকেন python bot.py")
+    api = f"https://api.telegram.org/bot{token}"
+
+    def call(method, params):
+        data = urllib.parse.urlencode(params).encode()
+        with urllib.request.urlopen(f"{api}/{method}", data=data, timeout=40) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def send(chat_id, text):
+        call("sendMessage", {"chat_id": chat_id, "text": text})
+
+    print("Bot চালু হয়েছে... বন্ধ করতে Ctrl+C চাপো")
+    offset = 0
+    while True:
+        try:
+            for update in call("getUpdates", {"offset": offset, "timeout": 30}).get("result", []):
+                offset = update["update_id"] + 1
+                msg = update.get("message") or {}
+                text = (msg.get("text") or "").strip()
+                if not text:
+                    continue
+                chat_id = msg["chat"]["id"]
+                if text.startswith("/start"):
+                    send(chat_id, "নাম লিখে পাঠাও, আমি ভোটার তালিকা থেকে খুঁজে দেবো।\n"
+                                  "ভোটার নং দিয়েও খোঁজা যাবে (বাংলা বা ইংরেজি অঙ্কে)।\n"
+                                  "একই নামে অনেকজন থাকলে এভাবে লিখো: নাম, পিতার নাম")
+                    continue
+                results, total = search(text)
+                if not results:
+                    send(chat_id, f"“{text}” খুঁজে পাওয়া যায়নি। বানানটা দেখে আবার চেষ্টা করো।")
+                    continue
+                send(chat_id, f"{total} জন পাওয়া গেছে" +
+                     (f", প্রথম {MAX_RESULTS} জন দেখাচ্ছি। নির্দিষ্ট করতে লিখো: নাম, পিতার নাম"
+                      if total > MAX_RESULTS else ":"))
+                for r in results:
+                    send(chat_id, format_record(r))
+        except Exception as e:
+            print("Error:", e)
+            time.sleep(5)
+
+if __name__ == "__main__":
+    main()
