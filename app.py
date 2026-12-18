@@ -7,7 +7,7 @@ TOKEN = os.environ.get("TOKEN") or os.environ.get("BOT_TOKEN")
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 DRIVE_IDS = [x.strip() for x in os.environ.get("DRIVE_FILE_ID", "").split(",") if x.strip()]
 DB_DIR = Path("/tmp/databases")
-MAX_RESULTS = 10
+MAX_RESULTS = 50
 BN_TO_EN = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
 def clean(s):
