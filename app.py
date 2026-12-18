@@ -16,8 +16,12 @@ def clean(s):
     s = s.replace("গৃহিনী", "গৃহিণী")
     return re.sub(r"^[, ]+", "", s)
 
-def normalize(text):
-    return unicodedata.normalize("NFC", (text or "").strip())
+def skeleton(s):
+    s = unicodedata.normalize("NFC", str(s or ""))
+    s = s.replace("য়", "য").replace("ড়", "ড").replace("ঢ়", "ঢ")
+    s = s.replace("ঃ", "").replace(":", "").replace(".", "")
+    s = re.sub(r"[ািীুূৃেৈোৌংঁ্‌‍]", "", s)
+    return re.sub(r"[^ঀ-৿0-9]", "", s)
 
 def download_drive(fid, dest):
     jar = http.cookiejar.CookieJar()
@@ -38,6 +42,20 @@ def download_drive(fid, dest):
 def db_files():
     return sorted(DB_DIR.glob("*.db")) if DB_DIR.exists() else []
 
+def prepare(db_path):
+    con = sqlite3.connect(db_path)
+    cols = [r[1] for r in con.execute("PRAGMA table_info(voters)")]
+    print(db_path, "columns:", cols)
+    if "name_norm" not in cols:
+        con.execute("ALTER TABLE voters ADD COLUMN name_norm TEXT")
+        con.execute("ALTER TABLE voters ADD COLUMN father_norm TEXT")
+        rows = con.execute("SELECT rowid, name, father FROM voters").fetchall()
+        con.executemany("UPDATE voters SET name_norm=?, father_norm=? WHERE rowid=?",
+                        [(skeleton(n), skeleton(f), rid) for rid, n, f in rows])
+        con.commit()
+        print(db_path, "normalized", len(rows), "rows")
+    con.close()
+
 def total_voters():
     total = 0
     for db_path in db_files():
@@ -53,7 +71,9 @@ async def load_saved(app):
     DB_DIR.mkdir(parents=True, exist_ok=True)
     for i, fid in enumerate(DRIVE_IDS):
         try:
-            download_drive(fid, DB_DIR / f"db{i}.db")
+            dest = DB_DIR / f"db{i}.db"
+            download_drive(fid, dest)
+            prepare(dest)
         except Exception as e:
             print("Drive load failed:", e)
     print(f"Loaded {len(db_files())} databases, {total_voters()} voters")
@@ -67,10 +87,15 @@ def search_one(db_path, q, digits):
                                (digits, MAX_RESULTS)).fetchall()
             return [dict(r) for r in rows], len(rows)
         if "," in q:
-            name, father = [normalize(x) for x in q.split(",", 1)]
-            where, params = "name LIKE ? AND father LIKE ?", (f"%{name}%", f"%{father}%")
+            name, father = [x.strip() for x in q.split(",", 1)]
+            where = "name_norm LIKE ? AND father_norm LIKE ?"
+            params = (f"%{skeleton(name)}%", f"%{skeleton(father)}%")
         else:
-            where, params = "name LIKE ?", (f"%{q}%",)
+            words = [skeleton(w) for w in q.split() if skeleton(w)]
+            if not words:
+                return [], 0
+            where = " AND ".join(["name_norm LIKE ?"] * len(words))
+            params = tuple(f"%{w}%" for w in words)
         rows = con.execute(f"SELECT * FROM voters WHERE {where} LIMIT ?",
                            params + (MAX_RESULTS,)).fetchall()
         total = con.execute(f"SELECT COUNT(*) FROM voters WHERE {where}", params).fetchone()[0]
@@ -79,7 +104,7 @@ def search_one(db_path, q, digits):
         con.close()
 
 def search(query):
-    q = normalize(query).replace("،", ",")
+    q = query.replace("،", ",").strip()
     digits = q.translate(BN_TO_EN).replace(" ", "").replace("-", "")
     results, total, seen = [], 0, set()
     for db_path in db_files():
