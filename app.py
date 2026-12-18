@@ -1,4 +1,4 @@
-import os, re, sqlite3, shutil, unicodedata, urllib.request, urllib.parse, http.cookiejar
+import os, re, sqlite3, shutil, threading, unicodedata, urllib.request, urllib.parse, http.cookiejar
 from pathlib import Path
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters
@@ -10,6 +10,7 @@ DIR = Path("/tmp/databases")
 MAXR = 50
 BN = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 AREAS = {}
+STATE = "শুরু হয়নি"
 
 def exact(s):
     s = unicodedata.normalize("NFC", str(s or ""))
@@ -32,6 +33,8 @@ def download(fid, dest):
     if first == b"<":
         html = (first + resp.read()).decode("utf-8", "ignore")
         m = re.search(r'action="([^"]+)"', html)
+        if not m:
+            raise Exception("Drive লিংক খুলতেছে না, Anyone with the link করা আছে কিনা দেখো")
         f = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', html))
         resp = op.open(m.group(1) + "?" + urllib.parse.urlencode(f), timeout=120)
         with open(dest, "wb") as out:
@@ -40,10 +43,13 @@ def download(fid, dest):
         with open(dest, "wb") as out:
             out.write(first)
             shutil.copyfileobj(resp, out, 1024 * 256)
-    print("Downloaded", dest.stat().st_size)
+    print("Downloaded", dest.stat().st_size, flush=True)
 
 def prepare(path):
     con = sqlite3.connect(path)
+    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    if "voters" not in tables:
+        raise Exception("voters টেবিল নাই, আছে: " + str(tables))
     cols = [r[1] for r in con.execute("PRAGMA table_info(voters)")]
     for c in ["name_c", "father_c", "addr_c"]:
         if c not in cols:
@@ -63,26 +69,36 @@ def prepare(path):
         con.executemany("UPDATE voters SET name_c=?,father_c=?,addr_c=? WHERE rowid=?", batch)
     con.commit()
     con.close()
-    print("Ready", count)
+    print("Ready", count, flush=True)
 
-async def load_saved(app):
+def load_all():
+    global STATE
     DIR.mkdir(parents=True, exist_ok=True)
+    if not IDS:
+        STATE = "DRIVE_FILE_ID ঘর খালি"
+        return
     for i, fid in enumerate(IDS):
         try:
+            STATE = "ডাউনলোড হইতেছে " + fid[:8]
+            tmp = DIR / ("db" + str(i) + ".tmp")
             dest = DIR / ("db" + str(i) + ".db")
-            download(fid, dest)
-            prepare(dest)
+            download(fid, tmp)
+            STATE = "নাম সাজানো হইতেছে, সাইজ " + str(tmp.stat().st_size)
+            prepare(tmp)
+            tmp.rename(dest)
+            STATE = "লোড শেষ"
         except Exception as e:
-            print("Load failed", e)
+            STATE = "সমস্যা: " + str(e)
+            print("Load failed", e, flush=True)
+
+async def load_saved(app):
+    threading.Thread(target=load_all, daemon=True).start()
 
 def db_files():
     return sorted(DIR.glob("*.db")) if DIR.exists() else []
 
 def buttons(items, prefix):
-    rows = []
-    for i, item in enumerate(items):
-        rows.append([InlineKeyboardButton(item, callback_data=prefix + ":" + str(i))])
-    return InlineKeyboardMarkup(rows)
+    return InlineKeyboardMarkup([[InlineKeyboardButton(item, callback_data=prefix + ":" + str(i))] for i, item in enumerate(items)])
 
 async def start(update, context):
     context.user_data.clear()
@@ -125,7 +141,7 @@ async def status(update, context):
             con = sqlite3.connect("file:" + str(p) + "?mode=ro", uri=True)
             total += con.execute("SELECT COUNT(*) FROM voters").fetchone()[0]
             con.close()
-        await update.message.reply_text("মোট " + str(total) + " জন ভোটার আছে।")
+        await update.message.reply_text("মোট " + str(total) + " জন। অবস্থা: " + STATE)
 
 def search(text, area):
     digits = text.translate(BN).replace(" ", "").replace("-", "")
@@ -163,7 +179,7 @@ def search(text, area):
 
 async def handle(update, context):
     if not db_files():
-        await update.message.reply_text("লিস্ট এখনো লোড হয়নি, একটু পরে চেষ্টা করো।")
+        await update.message.reply_text("লিস্ট এখনো লোড হয়নি। অবস্থা: " + STATE)
         return
     text = update.message.text.strip()
     area = {k: context.user_data.get(k, "") for k in ["district", "upazila", "union"]}
