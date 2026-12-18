@@ -151,3 +151,37 @@ def search(text, area):
         for r in rows:
             r = dict(r)
            
+            if r.get("voter_no") not in seen and len(results) < MAXR:
+                seen.add(r.get("voter_no"))
+                results.append(r)
+    return results, total
+
+async def handle(update, context):
+    if not db_files():
+        await update.message.reply_text("লিস্ট এখনো লোড হয়নি, একটু পরে চেষ্টা করো।")
+        return
+    text = update.message.text.strip()
+    area = {k: context.user_data.get(k, "") for k in ["district", "upazila", "union"]}
+    results, total = search(text, area)
+    if not results:
+        await update.message.reply_text("এই এলাকায় পাওয়া যায়নি। /start দিয়ে এলাকা বদলাও।")
+        return
+    await update.message.reply_text(str(total) + " জন পাওয়া গেছে, প্রথম " + str(min(total, MAXR)) + " জন:")
+    for r in results:
+        msg = "নাম: " + clean(r.get("name")) + "\nভোটার নং: " + clean(r.get("voter_no"))
+        msg += "\nপিতা: " + clean(r.get("father")) + "\nমাতা: " + clean(r.get("mother"))
+        msg += "\nপেশা: " + clean(r.get("occupation")) + ", জন্ম: " + clean(r.get("dob"))
+        msg += "\nঠিকানা: " + clean(r.get("address"))
+        await update.message.reply_text(msg)
+
+app = Application.builder().token(TOKEN).post_init(load_saved).build()
+app.add_handler(CommandHandler("start", start))
+app.add_handler(CommandHandler("status", status))
+app.add_handler(CallbackQueryHandler(on_button))
+app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle))
+url = os.environ.get("RENDER_EXTERNAL_URL")
+port = int(os.environ.get("PORT", 10000))
+if url:
+    app.run_webhook(listen="0.0.0.0", port=port, url_path=TOKEN, webhook_url=url + "/" + TOKEN)
+else:
+    app.run_polling()
