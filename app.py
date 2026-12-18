@@ -1,4 +1,4 @@
-import os, re, json, urllib.request
+import os, re, json, urllib.request, urllib.parse, http.cookiejar
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 
@@ -44,12 +44,26 @@ def show(v):
         f"ঠিকানা: {clean(v.get('address'))}"
     )
 
+def download_drive(fid):
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener.addheaders = [("User-Agent", "Mozilla/5.0")]
+    url = f"https://drive.google.com/uc?export=download&id={fid}"
+    data = opener.open(url, timeout=60).read()
+    if data[:1] == b"<":
+        html = data.decode("utf-8", "ignore")
+        action = re.search(r'action="([^"]+)"', html)
+        if action:
+            fields = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', html))
+            query = urllib.parse.urlencode(fields)
+            data = opener.open(action.group(1) + "?" + query, timeout=60).read()
+    return data
+
 async def load_saved(app):
     for fid in DRIVE_IDS:
         try:
-            url = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            data = urllib.request.urlopen(req, timeout=60).read()
+            data = download_drive(fid)
+            print("Downloaded bytes:", len(data), data[:50])
             add_records(json.loads(data.decode("utf-8")))
             print(f"Drive file loaded, total {len(voters)}")
         except Exception as e:
