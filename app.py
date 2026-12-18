@@ -16,12 +16,15 @@ def clean(s):
     s = s.replace("গৃহিনী", "গৃহিণী")
     return re.sub(r"^[, ]+", "", s)
 
-def skeleton(s):
+def skeleton_word(s):
     s = unicodedata.normalize("NFC", str(s or ""))
     s = s.replace("য়", "য").replace("ড়", "ড").replace("ঢ়", "ঢ")
     s = s.replace("ঃ", "").replace(":", "").replace(".", "")
     s = re.sub(r"[ািীুূৃেৈোৌংঁ্‌‍]", "", s)
     return re.sub(r"[^ঀ-৿0-9]", "", s)
+
+def skeleton(s):
+    return " ".join(w for w in (skeleton_word(x) for x in str(s or "").split()) if w)
 
 def download_drive(fid, dest):
     jar = http.cookiejar.CookieJar()
@@ -49,11 +52,11 @@ def prepare(db_path):
     if "name_norm" not in cols:
         con.execute("ALTER TABLE voters ADD COLUMN name_norm TEXT")
         con.execute("ALTER TABLE voters ADD COLUMN father_norm TEXT")
-        rows = con.execute("SELECT rowid, name, father FROM voters").fetchall()
-        con.executemany("UPDATE voters SET name_norm=?, father_norm=? WHERE rowid=?",
-                        [(skeleton(n), skeleton(f), rid) for rid, n, f in rows])
-        con.commit()
-        print(db_path, "normalized", len(rows), "rows")
+    rows = con.execute("SELECT rowid, name, father FROM voters").fetchall()
+    con.executemany("UPDATE voters SET name_norm=?, father_norm=? WHERE rowid=?",
+                    [(skeleton(n), skeleton(f), rid) for rid, n, f in rows])
+    con.commit()
+    print(db_path, "normalized", len(rows), "rows")
     con.close()
 
 def total_voters():
@@ -78,6 +81,13 @@ async def load_saved(app):
             print("Drive load failed:", e)
     print(f"Loaded {len(db_files())} databases, {total_voters()} voters")
 
+def word_condition(column, words):
+    parts, params = [], []
+    for w in words:
+        parts.append(f"({column} = ? OR {column} LIKE ? OR {column} LIKE ? OR {column} LIKE ?)")
+        params += [w, w + " %", "% " + w + " %", "% " + w]
+    return " AND ".join(parts), params
+
 def search_one(db_path, q, digits):
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
@@ -88,16 +98,23 @@ def search_one(db_path, q, digits):
             return [dict(r) for r in rows], len(rows)
         if "," in q:
             name, father = [x.strip() for x in q.split(",", 1)]
-            where = "name_norm LIKE ? AND father_norm LIKE ?"
-            params = (f"%{skeleton(name)}%", f"%{skeleton(father)}%")
+            name_words = skeleton(name).split()
+            father_words = skeleton(father).split()
+            if not name_words:
+                return [], 0
+            where1, params1 = word_condition("name_norm", name_words)
+            where, params = where1, params1
+            if father_words:
+                where2, params2 = word_condition("father_norm", father_words)
+                where = f"{where1} AND {where2}"
+                params = params1 + params2
         else:
-            words = [skeleton(w) for w in q.split() if skeleton(w)]
+            words = skeleton(q).split()
             if not words:
                 return [], 0
-            where = " AND ".join(["name_norm LIKE ?"] * len(words))
-            params = tuple(f"%{w}%" for w in words)
+            where, params = word_condition("name_norm", words)
         rows = con.execute(f"SELECT * FROM voters WHERE {where} LIMIT ?",
-                           params + (MAX_RESULTS,)).fetchall()
+                           params + [MAX_RESULTS]).fetchall()
         total = con.execute(f"SELECT COUNT(*) FROM voters WHERE {where}", params).fetchone()[0]
         return [dict(r) for r in rows], total
     finally:
