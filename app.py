@@ -16,15 +16,23 @@ def clean(s):
     s = s.replace("গৃহিনী", "গৃহিণী")
     return re.sub(r"^[, ]+", "", s)
 
-def skeleton_word(s):
+def base(s):
     s = unicodedata.normalize("NFC", str(s or ""))
     s = s.replace("য়", "য").replace("ড়", "ড").replace("ঢ়", "ঢ")
     s = s.replace("ঃ", "").replace(":", "").replace(".", "")
-    s = re.sub(r"[ািীুূৃেৈোৌংঁ্‌‍]", "", s)
+    return s
+
+def exact_compact(s):
+    s = base(s)
+    s = s.replace("ী", "ি").replace("ূ", "ু").replace("ৈ", "ে").replace("ৌ", "ো")
+    s = s.replace("ঈ", "ই").replace("ঊ", "উ").replace("ণ", "ন").replace("ষ", "শ")
+    s = s.replace("ছ", "স")
     return re.sub(r"[^ঀ-৿0-9]", "", s)
 
 def skeleton(s):
-    return " ".join(w for w in (skeleton_word(x) for x in str(s or "").split()) if w)
+    s = base(s)
+    s = re.sub(r"[ািীুূৃেৈোৌংঁ্‌‍]", "", s)
+    return re.sub(r"[^ঀ-৿0-9]", "", s)
 
 def download_drive(fid, dest):
     jar = http.cookiejar.CookieJar()
@@ -49,12 +57,14 @@ def prepare(db_path):
     con = sqlite3.connect(db_path)
     cols = [r[1] for r in con.execute("PRAGMA table_info(voters)")]
     print(db_path, "columns:", cols)
-    if "name_norm" not in cols:
-        con.execute("ALTER TABLE voters ADD COLUMN name_norm TEXT")
-        con.execute("ALTER TABLE voters ADD COLUMN father_norm TEXT")
+    for col in ["name_c", "father_c", "name_s", "father_s"]:
+        if col not in cols:
+            con.execute(f"ALTER TABLE voters ADD COLUMN {col} TEXT")
     rows = con.execute("SELECT rowid, name, father FROM voters").fetchall()
-    con.executemany("UPDATE voters SET name_norm=?, father_norm=? WHERE rowid=?",
-                    [(skeleton(n), skeleton(f), rid) for rid, n, f in rows])
+    con.executemany(
+        "UPDATE voters SET name_c=?, father_c=?, name_s=?, father_s=? WHERE rowid=?",
+        [(exact_compact(n), exact_compact(f), skeleton(n), skeleton(f), rid)
+         for rid, n, f in rows])
     con.commit()
     print(db_path, "normalized", len(rows), "rows")
     con.close()
@@ -81,12 +91,12 @@ async def load_saved(app):
             print("Drive load failed:", e)
     print(f"Loaded {len(db_files())} databases, {total_voters()} voters")
 
-def word_condition(column, words):
-    parts, params = [], []
-    for w in words:
-        parts.append(f"({column} = ? OR {column} LIKE ? OR {column} LIKE ? OR {column} LIKE ?)")
-        params += [w, w + " %", "% " + w + " %", "% " + w]
-    return " AND ".join(parts), params
+def run_query(con, where, params):
+    rows = con.execute(
+        f"SELECT * FROM voters WHERE {where} ORDER BY LENGTH(name) LIMIT ?",
+        params + [MAX_RESULTS]).fetchall()
+    total = con.execute(f"SELECT COUNT(*) FROM voters WHERE {where}", params).fetchone()[0]
+    return [dict(r) for r in rows], total
 
 def search_one(db_path, q, digits):
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
@@ -98,25 +108,24 @@ def search_one(db_path, q, digits):
             return [dict(r) for r in rows], len(rows)
         if "," in q:
             name, father = [x.strip() for x in q.split(",", 1)]
-            name_words = skeleton(name).split()
-            father_words = skeleton(father).split()
-            if not name_words:
-                return [], 0
-            where1, params1 = word_condition("name_norm", name_words)
-            where, params = where1, params1
-            if father_words:
-                where2, params2 = word_condition("father_norm", father_words)
-                where = f"{where1} AND {where2}"
-                params = params1 + params2
         else:
-            words = skeleton(q).split()
-            if not words:
+            name, father = q, ""
+        # ১ম ধাপ: হুবহু, ফাঁক বাদে
+        # ২য় ধাপ: না পাইলে ঢিলা
+        for name_col, father_col, func in [
+                ("name_c", "father_c", exact_compact),
+                ("name_s", "father_s", skeleton)]:
+            n, f = func(name), func(father)
+            if not n:
                 return [], 0
-            where, params = word_condition("name_norm", words)
-        rows = con.execute(f"SELECT * FROM voters WHERE {where} LIMIT ?",
-                           params + [MAX_RESULTS]).fetchall()
-        total = con.execute(f"SELECT COUNT(*) FROM voters WHERE {where}", params).fetchone()[0]
-        return [dict(r) for r in rows], total
+            where, params = f"{name_col} LIKE ?", [f"%{n}%"]
+            if f:
+                where += f" AND {father_col} LIKE ?"
+                params.append(f"%{f}%")
+            rows, total = run_query(con, where, params)
+            if total > 0:
+                return rows, total
+        return [], 0
     finally:
         con.close()
 
