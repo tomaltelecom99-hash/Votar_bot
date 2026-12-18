@@ -25,7 +25,7 @@ def normal(s):
 def add_records(records):
     added = 0
     for v in records:
-        key = (clean(v.get("voter_no")), clean(v.get("name")), clean(v.get("dob")))
+        key = (clean(v.get("voter_no")), clean(v.get("name")), clean(v.get("dob")), clean(v.get("address")))
         if key in seen:
             continue
         seen.add(key)
@@ -34,15 +34,16 @@ def add_records(records):
     return added
 
 def show(v):
-    return (
-        f"ক্রমিক: {clean(v.get('serial'))}\n"
-        f"নাম: {clean(v.get('name'))}\n"
-        f"ভোটার নং: {clean(v.get('voter_no'))}\n"
-        f"পিতা: {clean(v.get('father'))}\n"
-        f"মাতা: {clean(v.get('mother'))}\n"
-        f"পেশা: {clean(v.get('occupation'))}, জন্ম তারিখ: {clean(v.get('dob'))}\n"
-        f"ঠিকানা: {clean(v.get('address'))}"
-    )
+    lines = []
+    labels = [("serial", "ক্রমিক"), ("name", "নাম"), ("voter_no", "ভোটার নং"),
+              ("father", "পিতা"), ("mother", "মাতা"), ("occupation", "পেশা"),
+              ("dob", "জন্ম তারিখ"), ("address", "ঠিকানা")]
+    for key, label in labels:
+        if clean(v.get(key)):
+            lines.append(f"{label}: {clean(v.get(key))}")
+    if len(lines) <= 1 and v.get("_raw"):
+        lines = [f"{k}: {clean(val)}" for k, val in v["_raw"].items() if clean(val)]
+    return "\n".join(lines)
 
 def download_drive(fid):
     jar = http.cookiejar.CookieJar()
@@ -59,17 +60,60 @@ def download_drive(fid):
             data = opener.open(action.group(1) + "?" + query, timeout=60).read()
     return data
 
-def inspect_sqlite(data):
+FIELD_WORDS = {
+    "serial": ["serial", "ক্রমিক", "sl_no", "slno"],
+    "name": ["name", "নাম", "voter_name"],
+    "voter_no": ["voter_no", "voter_number", "ভোটার নং", "ভোটার নম্বর", "nid", "id_no"],
+    "father": ["father", "পিতা"],
+    "mother": ["mother", "মাতা"],
+    "occupation": ["occupation", "পেশা", "profession"],
+    "dob": ["dob", "birth", "জন্ম"],
+    "address": ["address", "ঠিকানা", "village", "গ্রাম"],
+}
+
+def map_columns(cols):
+    mapping = {}
+    used = set()
+    for field, words in FIELD_WORDS.items():
+        for col in cols:
+            low = col.lower()
+            if col in used:
+                continue
+            if field == "name" and any(x in low for x in ["father", "mother", "পিতা", "মাতা"]):
+                continue
+            if any(w in low or w in col for w in words):
+                mapping[field] = col
+                used.add(col)
+                break
+    return mapping
+
+def load_sqlite(data):
     with open("/tmp/data.db", "wb") as f:
         f.write(data)
     con = sqlite3.connect("/tmp/data.db")
-    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    con.row_factory = sqlite3.Row
+    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
     print("TABLES:", tables)
+    total = 0
     for t in tables:
         cols = [r[1] for r in con.execute(f"PRAGMA table_info({t})")]
         count = con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
         print(f"TABLE {t} rows={count} columns={cols}")
+        if count == 0:
+            continue
+        mapping = map_columns(cols)
+        print("MAPPING:", mapping)
+        if "name" not in mapping:
+            continue
+        records = []
+        for row in con.execute(f"SELECT * FROM {t}"):
+            raw = dict(row)
+            rec = {field: raw.get(col, "") for field, col in mapping.items()}
+            rec["_raw"] = raw
+            records.append(rec)
+        total += add_records(records)
     con.close()
+    return total
 
 async def load_saved(app):
     for fid in DRIVE_IDS:
@@ -77,10 +121,11 @@ async def load_saved(app):
             data = download_drive(fid)
             print("Downloaded bytes:", len(data), data[:30])
             if data[:6] == b"SQLite":
-                inspect_sqlite(data)
+                added = load_sqlite(data)
+                print(f"DB loaded, added {added}, total {len(voters)}")
             else:
                 add_records(json.loads(data.decode("utf-8")))
-                print(f"Drive file loaded, total {len(voters)}")
+                print(f"JSON loaded, total {len(voters)}")
         except Exception as e:
             print("Drive load failed:", e)
     print(f"Loaded {len(voters)} voters")
@@ -101,11 +146,13 @@ async def handle_json(update: Update, context: ContextTypes.DEFAULT_TYPE):
     f = await doc.get_file()
     data = bytes(await f.download_as_bytearray())
     try:
-        records = json.loads(data.decode("utf-8"))
+        if data[:6] == b"SQLite":
+            added = load_sqlite(data)
+        else:
+            added = add_records(json.loads(data.decode("utf-8")))
     except Exception:
-        await update.message.reply_text("এই ফাইলটা পড়তে পারলাম না। JSON ফাইলটাই পাঠাও।")
+        await update.message.reply_text("এই ফাইলটা পড়তে পারলাম না।")
         return
-    added = add_records(records)
     await update.message.reply_text(f"হয়ে গেছে! ✅ নতুন {added} জন, সব মিলিয়ে মোট {len(voters)} জন।")
 
 async def search(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -132,14 +179,4 @@ async def search(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("দুঃখিত, এই নামে কাউকে পাইনি। বানানটা লিস্টের মতো করে আবার লিখুন।")
 
 app = Application.builder().token(TOKEN).post_init(load_saved).build()
-app.add_handler(CommandHandler("start", start))
-app.add_handler(CommandHandler("status", status))
-app.add_handler(MessageHandler(filters.Document.ALL, handle_json))
-app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, search))
-
-port = int(os.environ.get("PORT", 10000))
-url = os.environ.get("RENDER_EXTERNAL_URL")
-if url:
-    app.run_webhook(listen="0.0.0.0", port=port, url_path=TOKEN, webhook_url=f"{url}/{TOKEN}")
-else:
-    app.run_polling()
+app.add_handler(CommandHandler("start
